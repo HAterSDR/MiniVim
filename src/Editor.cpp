@@ -1,5 +1,8 @@
 #include "Editor.hpp"
+#include "TextLayout.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <algorithm>
 #include <cctype>
 #include <exception>
@@ -81,9 +84,18 @@ void Editor::Execute(const EditorAction& action) {
     switch (action.kind_) {
     case ActionKind::None:
         return;
-    case ActionKind::Move:
-        window_.ApplyMotion(buffer_,*(action.motion_), action.count_->count);
-        return;
+    case ActionKind::Move:{
+        if (action.motion_spec_) {
+            ApplyMotion(*action.motion_spec_);
+            return;
+        }
+        if (action.motion_ && action.count_) {
+            window_.ApplyMotion(buffer_,*(action.motion_), action.count_->count);
+            return;
+        }
+        
+    }
+        
     case ActionKind::InsertBefore:{
         //进入InsertMode,Editor自己就有对应方法
         InsertMode = action.kind_;
@@ -212,6 +224,12 @@ void Editor::Execute(const EditorAction& action) {
             realstart--;
         }
         window_.SetCursor(buffer_,Position{cursor_.row_,realstart},false);
+    }
+    case ActionKind::Operate:{
+        if(action.operator_motion_){
+            ExecuteOperator(*action.operator_motion_);
+        }
+        return;
     }
     }
     
@@ -375,10 +393,10 @@ bool Editor::SaveBuffer(const std::filesystem::path& path) {
     //2. 捕获保存时的异常,把错误写入message_并返回false
     //3. 成功后生成包含文件名和行数的提示,返回true,供wq判断是否可以退出
     try{
-    if(path.empty()){
-        buffer_.Save();
-    }
-    else buffer_.SaveAs(path);
+        if(path.empty()){
+            buffer_.Save();
+        }
+        else buffer_.SaveAs(path);
     }
     catch(const std::exception& error){
         message_ = error.what();
@@ -389,5 +407,356 @@ bool Editor::SaveBuffer(const std::filesystem::path& path) {
     
     
 }
+
+
+
+void Editor::ApplyMotion(const MotionSpec& motion){
+    MotionContext context;
+    context.for_operator_ = false;
+    context.desired_column_ = window_.GetDesiredColumn();
+
+    const Position origin = window_.GetCursor();
+    const MotionResult result = ResolveMotion(origin, motion, context);
+    if (!result.success_) {
+        // 普通 [count]$ 的特殊失败规则。
+        if (result.curswant_policy_ == CurswantPolicy::EndOfLine) {
+            window_.SetDesiredColumn(std::numeric_limits<std::size_t>::max());
+        }
+        return;
+    }
+    const size_t old_desired_column = window_.GetDesiredColumn();
+     // 暂时关闭自动滚动，等期望列策略处理完再滚动。
+    window_.SetCursor(buffer_,result.target_,false,false);
+    switch(result.curswant_policy_){
+        case CurswantPolicy::Keep:
+            window_.SetDesiredColumn(old_desired_column);
+            break;
+        case CurswantPolicy::Actual:{
+            const Position& cursor = window_.GetCursor();
+            const std::string& line = buffer_.GetLineAt(cursor.row_);
+
+            window_.SetDesiredColumn(GetCursorVisualCol(line, cursor.column_));
+            break;
+        }
+        case CurswantPolicy::EndOfLine:{
+        window_.SetDesiredColumn(std::numeric_limits<std::size_t>::max());
+        break;
+        }
+    }
+    window_.EnsureCursorVisible(buffer_);
+}
+
+MotionResult Editor::ResolveMotion(Position origin,const MotionSpec& motion,const MotionContext& context) const{
+    //处理在 origin 位置处的 Motion, 返回 MotionResult
+    MotionResult result;
+    result.success_ = true;
+    result.target_ = origin;
+    result.range_type_ = RangeType::CharacterwiseExclusive;
+    result.curswant_policy_ = CurswantPolicy::Actual;
+    const size_t count = std::max<size_t>(1, motion.count_);
+
+    const size_t last_row =buffer_.GetLineCount() - 1;
+
+    const std::string& origin_line = buffer_.GetLineAt(origin.row_);
+    switch (motion.kind_) {
+        case MotionKind::Left:
+        case MotionKind::Backspace: {
+            result.target_.column_ = count > origin.column_ ? 0 : origin.column_ - count;
+
+            if (result.target_.column_ == origin.column_) {
+                result.curswant_policy_ = CurswantPolicy::Keep;
+            }
+            return result;
+        }
+
+        case MotionKind::Right: {
+            if (origin_line.empty()) {
+                result.target_.column_ = 0;
+                result.curswant_policy_ = CurswantPolicy::Keep;
+                return result;
+            }
+
+            const size_t last_column = origin_line.size() - 1;
+
+            if (context.for_operator_) {
+                // operator l 的终点允许是行尾插入位置。
+                result.target_.column_ = std::min(origin.column_ + count, origin_line.size());
+            } else {
+                // 普通 l 不能停在最后一个字符之后。
+                result.target_.column_ = std::min(origin.column_ + count, last_column);
+            }
+
+            if (result.target_.column_ == origin.column_) {
+                result.curswant_policy_ = CurswantPolicy::Keep;
+            }
+            return result;
+        }
+
+        case MotionKind::Down:
+        case MotionKind::Up: {
+            // operator motion 在起点已经位于对应文件边界时失败。
+            if (context.for_operator_ && motion.kind_ == MotionKind::Down && origin.row_ == last_row) {
+                result.success_ = false;
+                result.curswant_policy_ = CurswantPolicy::Keep;
+                return result;
+            }
+
+            if (context.for_operator_ && motion.kind_ == MotionKind::Up && origin.row_ == 0) {
+                result.success_ = false;
+                result.curswant_policy_ = CurswantPolicy::Keep;
+                return result;
+            }
+
+            if (motion.kind_ == MotionKind::Down) {
+                const size_t distance_to_end = last_row - origin.row_;
+
+                result.target_.row_ = count > distance_to_end ? last_row : origin.row_ + count;
+            } else {
+                result.target_.row_ = count > origin.row_ ? 0 : origin.row_ - count;
+            }
+
+            const std::string& target_line = buffer_.GetLineAt(result.target_.row_);
+
+            result.target_.column_ = RenderColumnToBufferColumn(target_line, context.desired_column_);
+
+            if (!target_line.empty()) {
+                result.target_.column_ = std::min(result.target_.column_,target_line.size() - 1);
+            } else {
+                result.target_.column_ = 0;
+            }
+
+            result.range_type_ = context.for_operator_ ? RangeType::Linewise : RangeType::CharacterwiseExclusive;
+
+            result.curswant_policy_ = CurswantPolicy::Keep;
+            return result;
+        }
+
+        case MotionKind::LineStart:
+            result.target_.column_ = 0;
+            return result;
+
+        case MotionKind::FirstNonBlank: {
+            size_t column = 0;
+
+            while (column < origin_line.size() && origin_line[column] == ' '){
+                ++column;
+            }
+            if (!origin_line.empty() && column == origin_line.size()) {
+                column = origin_line.size() - 1;
+            }
+
+            result.target_.column_ = column;
+            return result;
+        }
+
+        case MotionKind::LineEnd: {
+            size_t target_row = origin.row_;
+
+            // count 解释为“当前行加上后续 count-1 行”。
+            if (motion.count_explicit_ && count > 1) {
+                if (origin.row_ == last_row) {
+                    result.success_ = false;
+                    result.curswant_policy_ = context.for_operator_ ? CurswantPolicy::Keep : CurswantPolicy::EndOfLine;
+                    return result;
+                }
+
+                const size_t distance_to_end = last_row - origin.row_;
+
+                target_row = count - 1 > distance_to_end ? last_row : origin.row_ + count - 1;
+            }
+
+            const std::string& target_line = buffer_.GetLineAt(target_row);
+
+            result.target_.row_ = target_row;
+            result.target_.column_ = target_line.empty() ? 0 : target_line.size() - 1;
+
+            result.range_type_ = RangeType::CharacterwiseInclusive;
+            result.curswant_policy_ = CurswantPolicy::EndOfLine;
+            return result;
+        }
+
+        case MotionKind::FirstLine:
+        case MotionKind::LastLine: {
+            size_t target_row = 0;
+
+            if (motion.count_explicit_) {
+                // 显式 count 表示行号
+                target_row = std::min(count - 1, last_row);
+            } else if (motion.kind_ == MotionKind::LastLine) {
+                // 无 count 的 G 到末行，无 count 的 gg 到首行
+                target_row = last_row;
+            }
+
+            const std::string& target_line = buffer_.GetLineAt(target_row);
+
+            std::size_t column = 0;
+            while (column < target_line.size() && target_line[column] == ' '){
+                ++column;
+            }
+
+            if (!target_line.empty() &&
+                column == target_line.size()) {
+                column = target_line.size() - 1;
+            }
+
+            result.target_ = Position{target_row, column};
+            result.range_type_ = context.for_operator_ ? RangeType::Linewise : RangeType::CharacterwiseExclusive;
+            result.curswant_policy_ = CurswantPolicy::Actual;
+            return result;
+        }
+
+        // 后续阶段实现这些 motion。
+        case MotionKind::WordForward:
+        case MotionKind::WordBackward:
+        case MotionKind::WordEnd:
+        case MotionKind::MatchPair:
+        case MotionKind::SearchForward:
+        case MotionKind::SearchBackward:
+        case MotionKind::NextMatch:
+        case MotionKind::PreviousMatch:
+            result.success_ = false;
+            result.curswant_policy_ = CurswantPolicy::Keep;
+            return result;
+        }
+
+        result.success_ = false;
+        result.curswant_policy_ = CurswantPolicy::Keep;
+        return result;
+
+}
+
+void Editor::ExecuteOperator(const OperatorMotion& operation){
+     // 保存操作前的位置。这里复制 Position，不保存引用。
+    const Position origin = window_.GetCursor();
+
+    //合并 operator 和 motion 两侧的 count。
+    constexpr std::size_t COUNT_MAX = 1000000;
+
+    const std::size_t operator_count = operation.operator_count_;
+    const std::size_t motion_count = operation.motion_.count_;
+
+    MotionSpec effective_motion = operation.motion_;
+
+    if (operator_count > COUNT_MAX / motion_count) {
+        effective_motion.count_ = COUNT_MAX;
+    } else {
+        effective_motion.count_ =
+            operator_count * motion_count;
+    }
+
+    effective_motion.count_explicit_ =
+        operation.operator_count_explicit_ ||
+        operation.motion_.count_explicit_;
+
+    //得到 motion 结果。
+    MotionResult result;
+
+    const bool current_line_operation = operation.doubled_ || effective_motion.kind_ == MotionKind::CurrentLine;
+
+    if (current_line_operation) {
+        // dd、cc、yy、<<、>> 和 Y
+        // 从当前行开始，处理 effective_count 行
+        const std::size_t last_row = buffer_.GetLineCount() - 1;
+        const std::size_t available_below = last_row - origin.row_;
+
+        const std::size_t rows_below = std::min(effective_motion.count_ - 1,available_below);
+
+        result.success_ = true;
+        result.target_ = Position{origin.row_ + rows_below, 0};
+        result.range_type_ = RangeType::Linewise;
+        result.curswant_policy_ = CurswantPolicy::Keep;
+    } else {
+        MotionContext context;
+        context.for_operator_ = true;
+        context.operator_ = operation.operator_;
+        context.desired_column_ = window_.GetDesiredColumn();
+
+        result = ResolveMotion(origin, effective_motion, context);
+    }
+    // operator 的 motion 失败
+    if (!result.success_) {
+        return;
+    }
+    // 用操作前的位置和 motion 目标构造范围。
+    TextRange range = BuildRange(origin, result);
+
+    if (current_line_operation) {
+        // yy / Y 即使只复制当前行，也应保留原光标
+        range.forward_ = true;
+    }
+
+    // 处理成功但范围为空的情况。
+    if (range.empty_) {
+        if (operation.operator_ == OperatorKind::Change) {
+            // 空 Change 由 ExecuteChange 原地进入 Insert。
+            ExecuteChange(range);
+        }
+        return;
+    }
+
+    //处理 d 自动转换为 linewise。
+    if (operation.operator_ == OperatorKind::Delete && range.type_ != RangeType::Linewise && range.start_.row_ != range.end_.row_) {
+
+        const std::string& first_line = buffer_.GetLineAt(range.start_.row_);
+        const std::string& last_line = buffer_.GetLineAt(range.end_.row_);
+
+        const auto is_blank = [](char ch) {
+            return ch == ' ' || ch == '\t';
+        };
+
+        const bool prefix_is_blank = std::all_of(first_line.begin(),first_line.begin() + range.start_.column_, is_blank);
+
+        // 找到结束行中，第一个不属于删除范围的位置。
+        std::size_t suffix_begin = range.end_.column_;
+
+        if (range.type_ == RangeType::CharacterwiseInclusive && suffix_begin < last_line.size()) {
+            ++suffix_begin;
+        }
+
+        const bool suffix_is_blank = std::all_of(last_line.begin() + suffix_begin, last_line.end(), is_blank);
+
+        if (prefix_is_blank && suffix_is_blank) {
+            range.type_ = RangeType::Linewise;
+            range.start_.column_ = 0;
+            range.end_.column_ = 0;
+        }
+    }
+
+    // 执行 operator
+    switch (operation.operator_) {
+    case OperatorKind::Delete:
+        ExecuteDelete(range);
+        return;
+
+    case OperatorKind::Change:
+        ExecuteChange(range);
+        return;
+
+    case OperatorKind::Yank:
+        ExecuteYank(range);
+        return;
+
+    case OperatorKind::ShiftLeft:
+        ExecuteShift(range, false);
+        return;
+
+    case OperatorKind::ShiftRight:
+        ExecuteShift(range, true);
+        return;
+    }
+};
+
+void Editor::ExecuteDelete(const TextRange& range){
+
+};
+void Editor::ExecuteChange(const TextRange& range){
+
+};
+void Editor::ExecuteYank(const TextRange& range){
+
+};
+void Editor::ExecuteShift(const TextRange& range, bool right){
+
+};
 
 } // namespace sjtu

@@ -5,18 +5,26 @@ Command.hpp
 #ifndef MINIVIM_COMMAND_HPP
 #define MINIVIM_COMMAND_HPP
 
+#include <cstddef>
 #include <optional>
 #include "Key.hpp"
 #include "Types.hpp"
 
 
 namespace sjtu {
-
+//给当前状态的分类
+enum class ParserState {
+    Normal,
+    PendingG,
+    PendingOperator,
+    PendingOperatorG,
+};
 //ActionKind是给NormalMode的用户命令的简单枚举类
 enum class ActionKind {
     //这些是Basic部分需要的ActionKind,None是占位符,Move表示包括hjkl在内的移动,后面分别对应i,a,:
     None,
     Move,
+
     InsertBefore,
     InsertAfter,
     InsertStart,
@@ -24,13 +32,17 @@ enum class ActionKind {
     OpenPrev,
     OpenNext,
     EnterCommandLine,
+
     Delete,
     DeleteBefore,
+
     JumpToLineStart,
     JumpToLineEnd,
     JumpToColStart,
     JumpToColEnd,
     JumpToRealStart,
+
+    Operate,
     //在Advanced部分中你很可能需要添加别的ActionKind
 };
 
@@ -40,8 +52,12 @@ struct Count{
 };
 struct EditorAction {
     ActionKind kind_{ActionKind::None};
+
     std::optional<Motion> motion_{};
-    std::optional<Count> count_{};//当kind_ = Move时,motion_才有意义,在Basic中表示移动方向(Motion的定义你可以右键跳转查看)
+    std::optional<Count> count_{};
+
+    std::optional<MotionSpec> motion_spec_{};
+    std::optional<OperatorMotion>operator_motion_{};//当kind_ = Move时,motion_才有意义,在Basic中表示移动方向(Motion的定义你可以右键跳转查看)
     //EditorAction和ActionKind分层设计是为了可扩展性,Basic部分的命令都是单个按键,但在Advanced部分中你会遇到多按键命令的情况,
     //这时候就会遇到按键的pending,比如dw,你可以先构造一个EditorAction存储kind_=Delete,等用户输入motion后令motion=w.
     //在Advanced部分中你很可能需要添加新的字段,比如std::optional<Count> count_{};
@@ -59,12 +75,37 @@ public:
 private:
 //两个辅助函数,从motion/actionkind直接生成对应editoraction,只对某些简单的情形生效.比如h,我们可以根据motion直接得到editoraction为{ActionKind::Move, Motion::h};
 //这两个接口相当局限,在Advanced中你完全可以不管这两个接口,自己创建更方便的函数来辅助Feed函数
-    size_t count = 1;
-    size_t pending_count = 0;
-    std::optional<char> pending_;
+    ParserState state_{ParserState::Normal};
+    //operator之前的count
+    std::size_t prefix_count_{1};
+    bool prefix_count_explicit_{false};
+    //operator之后保留的信息
+    OperatorKind pending_operator_{OperatorKind::Delete};
+    std::size_t operator_count_{1};
+    bool operator_count_explicit_{false};
+    //operator 后、motion 前的 count
+    std::size_t motion_count_{1};
+    bool motion_count_explicit_{false};
+    static const size_t COUNT_MAX = 1000000;
+    
+
     EditorAction GenerateMotion(Motion motion, size_t count = 1);
     EditorAction GenerateCommand(ActionKind kind, size_t count = 1);
-    EditorAction GenerateSpecialMotion(ActionKind kind);
+    //根据state状态读取key
+    EditorAction FeedNormal(KeyEvent key);
+    EditorAction FeedPendingG(KeyEvent key);
+    EditorAction FeedPendingOperator(KeyEvent key);
+    EditorAction FeedPendingOperatorG(KeyEvent key);
+    //处理operator和motion
+    EditorAction MakeNormalMotion(MotionKind motion);
+    EditorAction FinishOperator(MotionKind motion, bool doubled);
+    EditorAction MakeDirectOperator(OperatorKind operation,MotionKind motion);
+    //改变当前状态参数
+    void BeginOperator(OperatorKind operation);
+    void ConsumePrefixDigit(std::size_t digit);
+    void ConsumeMotionDigit(std::size_t digit);
+    //辅助函数
+    static std::size_t AppendDigit(std::size_t value,std::size_t digit);
     void ResetState();
 };
 

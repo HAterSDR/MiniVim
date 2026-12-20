@@ -52,6 +52,14 @@ private:
 
     bool SaveBuffer(const std::filesystem::path& path = {});
 
+    MotionResult ResolveMotion(Position origin, const MotionSpec& motion,const MotionContext& context) const;
+    TextRange BuildRange(Position origin, const MotionResult& result) const;
+    void ApplyMotion(const MotionSpec& motion);
+    void ExecuteOperator(const OperatorMotion& operator_motion);
+    void ExecuteDelete(const TextRange& range);
+    void ExecuteChange(const TextRange& range);
+    void ExecuteYank(const TextRange& range);
+    void ExecuteShift(const TextRange& range, bool right);
     Buffer buffer_; //文件的实际内容
     Terminal terminal_; //读取按键,向终端输出,管理终端设置
     Window window_; //光标和当前可见区域

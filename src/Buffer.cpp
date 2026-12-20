@@ -102,12 +102,12 @@ size_t Buffer::Find(std::size_t row,std::size_t column, bool IsBlank){
     size_t first = column;
     if(IsBlank){
         for(;first < GetLineAt(row).size();first++){
-            if(GetLineAt(row)[first] == ' ' || GetLineAt(row)[first] == '\t') break;
+            if(GetLineAt(row)[first] == ' ') break;
         }
     }
     else{
         for(;first < GetLineAt(row).size();first++){
-            if(GetLineAt(row)[first] != ' ' && GetLineAt(row)[first] != '\t') break;
+            if(GetLineAt(row)[first] != ' ') break;
         }
     }
     return first;

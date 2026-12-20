@@ -31,6 +31,7 @@ struct Viewport {
     size_t columns_{1};
 };
 
+
 //分别表示普通模式、插入模式和冒号命令行模式
 enum class Mode {
     Normal,
@@ -45,7 +46,112 @@ enum class Motion {
     Up,
     Right,
 };
+enum class RangeType {
+    CharacterwiseExclusive,
+    CharacterwiseInclusive,
+    Linewise,
+};
 
+enum class RegisterType {
+    Characterwise,
+    Linewise,
+};
+
+enum class OperatorKind {
+    Delete,
+    Change,
+    Yank,
+    ShiftLeft,
+    ShiftRight,
+};
+
+enum class MotionKind {
+    Left,           // h
+    Backspace,      // <BS>
+    Right,          // l
+    Down,           // j
+    Up,             // k
+
+    LineStart,      // 0
+    FirstNonBlank,  // ^
+    LineEnd,        // $
+
+    FirstLine,      // gg
+    LastLine,       // G
+
+    WordForward,    // w
+    WordBackward,   // b
+    WordEnd,        // e
+
+    MatchPair,      // %
+    SearchForward,  // /
+    SearchBackward, // ?
+    NextMatch,      // n
+    PreviousMatch,  // N
+
+    CurrentLine
+};
+
+enum class CurswantPolicy {
+    Keep,
+    Actual,
+    EndOfLine,
+};
+
+struct MotionSpec {
+    //动作种类
+    MotionKind kind_{MotionKind::Right};
+    std::size_t count_{1};
+    bool count_explicit_{false};
+};
+
+struct OperatorMotion {
+    OperatorKind operator_{OperatorKind::Delete};
+    
+    std::size_t operator_count_{1};
+    bool operator_count_explicit_{false};
+
+    MotionSpec motion_{};
+
+    bool doubled_{false};
+};
+
+struct MotionResult {
+    //是否成功
+    bool success_{false};
+    //目标位置
+    Position target_{};
+    //什么形式的range
+    RangeType range_type_{RangeType::CharacterwiseExclusive};
+    //期望列的规则如何
+    CurswantPolicy curswant_policy_{CurswantPolicy::Actual};
+};
+
+struct TextRange {
+    Position start_{};
+    Position end_{};
+
+    // 保存 motion 原始目标，用于 yank 的光标规则
+    Position target_{};
+
+    RangeType type_{RangeType::CharacterwiseExclusive};
+
+    // target 是否在 origin 后面
+    bool forward_{true};
+    
+    bool empty_{false};
+};
+
+struct MotionContext {
+    // false 表示普通移动；true 表示 operator 后的 motion。
+    bool for_operator_{false};
+
+    // 目前用于 cw 特例；其他 operator motion 可以忽略它。
+    OperatorKind operator_{OperatorKind::Delete};
+
+    // 垂直移动时保留的目标显示列。
+    std::size_t desired_column_{0};
+};
 } // namespace sjtu
 
 #endif // MINIVIM_TYPES_HPP
