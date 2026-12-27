@@ -27,133 +27,6 @@ EditorAction NormalModeParser::Feed(KeyEvent key) {
     }
     ResetState();
     return {};
-        /*if(pending_){
-            if(pending_.value()=='g'){
-            switch(value){
-                case 'g':{
-                    auto action = GenerateCommand(ActionKind::JumpToLineStart,pending_count == 0 ? 1 : pending_count);
-                    ResetState();
-                    return action;
-                }
-                default:break;
-            }
-        }
-            if(pending_.value() == 'd'){
-                
-            }
-        }
-        
-        if(value>='0' && value<='9'){
-            size_t digit = value - '0';
-            if(digit == 0 && pending_count == 0){
-                auto action = GenerateCommand(ActionKind::JumpToColStart);
-                ResetState();
-                return action;
-            }
-            else{
-                pending_count = pending_count*10 + digit;
-                count = pending_count;
-                if(digit == 0) return {};
-            }
-        };
-        switch (value) {
-            case 'h':{
-                auto action = GenerateMotion(Motion::Left,count);
-                ResetState();
-                return action;
-            }
-            case 'j':{
-                auto action = GenerateMotion(Motion::Down,count);
-                ResetState();
-                return action;
-            }
-            case 'k':{
-                auto action = GenerateMotion(Motion::Up,count);
-                ResetState();
-                return action;
-            }
-            case 'l':{
-                auto action = GenerateMotion(Motion::Right,count);
-                ResetState();
-                return action;
-            }
-            case 'i':{
-                auto action = GenerateCommand(ActionKind::InsertBefore,count);
-                ResetState();
-                return action;
-            }
-            case 'I':{
-                auto action = GenerateCommand(ActionKind::InsertStart,count);
-                ResetState();
-                return action;
-            }
-            case 'a':{
-                auto action = GenerateCommand(ActionKind::InsertAfter,count);
-                ResetState();
-                return action;
-            }
-            case 'A':{
-                auto action = GenerateCommand(ActionKind::InsertLast,count);
-                ResetState();
-                return action;
-            }
-            case 'o':{
-                auto action = GenerateCommand(ActionKind::OpenNext,count);
-                ResetState();
-                return action;
-            }
-            case 'O':{
-                auto action = GenerateCommand(ActionKind::OpenPrev,count);
-                ResetState();
-                return action;
-            }
-            case ':':{
-                auto action = GenerateCommand(ActionKind::EnterCommandLine);
-                ResetState();
-                return action;
-            }
-            case 'x':{
-                auto action = GenerateCommand(ActionKind::Delete,count);
-                ResetState();
-                return action;
-            }
-            case 'X':{
-                auto action = GenerateCommand(ActionKind::DeleteBefore,count);
-                ResetState();
-                return action;
-            }
-            case 'G':{
-                auto action = GenerateCommand(ActionKind::JumpToLineEnd,pending_count);
-                ResetState();
-                return action;
-            }
-            case 'g':state_ = ParserState::PendingG;break;
-            case '0':{
-                auto action = GenerateCommand(ActionKind::JumpToColStart,pending_count);
-                ResetState();
-                return action;
-            }
-            case '$':{
-                auto action = GenerateCommand(ActionKind::JumpToColEnd,pending_count);
-                ResetState();
-                return action;
-            }
-            case '^':{
-                auto action = GenerateCommand(ActionKind::JumpToRealStart);
-                ResetState();
-                return action;
-            };
-            case 'd':{
-                pending_ = 'd';
-            }
-            //TODO: 今天得完成i, I, a, A, o, O,r;
-            //力竭了只做了前六个
-        default:
-            break;
-        }
-        return {};
-    }
-
     //switch (key.code_) {
     //case KeyCode::ArrowLeft:
         //return GenerateMotion(Motion::Left);
@@ -168,7 +41,6 @@ EditorAction NormalModeParser::Feed(KeyEvent key) {
     //}
     //虽然不要求这些按键,但是我们给你的Terminal.hpp可以处理这些你键盘上的特殊按键并把他们放在了keycode里
     //在Vim中,它们对应着hjkl.
-        */
     
     
 }
@@ -326,8 +198,7 @@ EditorAction NormalModeParser::FeedPendingOperator(KeyEvent key) {
     const char value = key.value_;
 
     if (value >= '0' && value <= '9') {
-        const std::size_t digit =
-            static_cast<std::size_t>(value - '0');
+        const std::size_t digit = static_cast<std::size_t>(value - '0');
 
         if (digit == 0 && !motion_count_explicit_) {
             return FinishOperator(MotionKind::LineStart, false);
@@ -390,65 +261,22 @@ EditorAction NormalModeParser::FeedPendingOperator(KeyEvent key) {
         return {};
     }
 }
+EditorAction NormalModeParser::FeedPendingOperatorG(KeyEvent key){
+    if (key.code_ == KeyCode::Character && key.value_ == 'g') {
+        return FinishOperator(MotionKind::FirstLine, false);
+    }
+    ResetState();
+    return {};
+
+};
 EditorAction NormalModeParser::MakeNormalMotion(MotionKind motion) {
     EditorAction action;
-
-    switch (motion) {
-    case MotionKind::Backspace:
-        action = GenerateMotion(Motion::Left, prefix_count_);
-        break;
-    case MotionKind::Left:
-        action = GenerateMotion(Motion::Left, prefix_count_);
-        break;
-    case MotionKind::Down:
-        action = GenerateMotion(Motion::Down, prefix_count_);
-        break;
-    case MotionKind::Up:
-        action = GenerateMotion(Motion::Up, prefix_count_);
-        break;
-    case MotionKind::Right:
-        action = GenerateMotion(Motion::Right, prefix_count_);
-        break;
-
-    case MotionKind::LineStart:
-        action = GenerateCommand(ActionKind::JumpToColStart, 1);
-        break;
-    case MotionKind::FirstNonBlank:
-        action = GenerateCommand(ActionKind::JumpToRealStart, 1);
-        break;
-    case MotionKind::LineEnd:
-        action = GenerateCommand(ActionKind::JumpToColEnd,prefix_count_);
-        break;
-    case MotionKind::FirstLine:
-        action = GenerateCommand(ActionKind::JumpToLineStart,prefix_count_);
-        break;
-    case MotionKind::LastLine:{
-        // 现有 Editor 用 count == 0 表示无 count 的 G。
-        action = GenerateCommand(ActionKind::JumpToLineEnd,prefix_count_explicit_ ? prefix_count_ : 0);
-        break;
-    }
-    
-
-    // 普通模式的这些 motion 要等 Editor 接入 MotionSpec 后再执行。
-    // operator + motion 的解析已由 FinishOperator 处理。
-    case MotionKind::WordForward:
-    case MotionKind::WordBackward:
-    case MotionKind::WordEnd:
-    case MotionKind::MatchPair:
-    case MotionKind::SearchForward:
-    case MotionKind::SearchBackward:
-    case MotionKind::NextMatch:
-    case MotionKind::PreviousMatch:
-    case MotionKind::CurrentLine:
-        ResetState();
-        return {};
-    }
+    action.kind_ = ActionKind::Move;
     action.motion_spec_ = MotionSpec{
         motion,
         prefix_count_,
         prefix_count_explicit_,
     };
-
     ResetState();
     return action;
 }

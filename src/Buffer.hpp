@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <vector>
+#include "Types.hpp"
 
 namespace sjtu {
 
@@ -29,6 +30,9 @@ public:
     void JoinLine(std::size_t row);
     void Save();
     void SaveAs(const std::filesystem::path& path);
+    std::string GetText(const TextRange& range) const;
+    void EraseRange(const TextRange& range);
+    void ReplaceLineRange(size_t first,size_t last,std::vector<std::string> replacement);
 
 private:
     void WriteTo(const std::filesystem::path& path) const;

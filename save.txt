@@ -1,0 +1,48 @@
+case ActionKind::JumpToLineStart:
+    case ActionKind::JumpToLineEnd:{
+        Position new_cursor = window_.GetCursor();
+        if(action.kind_ == ActionKind::JumpToLineStart) {
+            new_cursor.row_ = action.count_->count > 0 ? action.count_->count - 1:0;
+        }
+        else{
+            new_cursor.row_ = action.count_->count > 0 ? action.count_->count - 1 : buffer_.GetLineCount() - 1;
+        }
+        size_t col = buffer_.Find(new_cursor.row_, 0, false);
+        if(buffer_.GetLineAt(new_cursor.row_).empty()) {
+            col = 0;
+        } else if(col == buffer_.GetLineAt(new_cursor.row_).size()) {
+            col = buffer_.GetLineAt(new_cursor.row_).size() - 1;
+        }
+        window_.SetCursor(buffer_, Position{new_cursor.row_, col}, false);
+        return;
+    }
+    case ActionKind::JumpToColStart:{
+        Position cursor_ = window_.GetCursor();
+        window_.ApplyMotion(buffer_,Motion::Left,buffer_.GetLineAt(cursor_.row_).size());
+        window_.SetDesiredColumn(0);
+        return;
+    }
+        
+    case ActionKind::JumpToColEnd:{
+        
+        Position cursor_ = window_.GetCursor();
+        if(action.count_->count >= 2 && cursor_.row_ == buffer_.GetLineCount()-1){
+            window_.SetDesiredColumn(SIZE_MAX);
+            return;
+        }
+        if(action.count_->count > 0) window_.ApplyMotion(buffer_,Motion::Down, action.count_->count - 1);  
+        cursor_ = window_.GetCursor();
+        window_.ApplyMotion(buffer_,Motion::Right,buffer_.GetLineAt(cursor_.row_).size());
+        window_.SetDesiredColumn(SIZE_MAX);
+        return;
+    }
+    case ActionKind::JumpToRealStart:{
+        Position cursor_ = window_.GetCursor();
+        size_t realstart = buffer_.Find(cursor_.row_,0,false);
+        if(realstart == buffer_.GetLineAt(cursor_.row_).size() &&
+           !buffer_.GetLineAt(cursor_.row_).empty()) {
+            realstart--;
+        }
+        window_.SetCursor(buffer_,Position{cursor_.row_,realstart},false);
+        return;
+    }

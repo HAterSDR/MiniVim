@@ -89,11 +89,6 @@ void Editor::Execute(const EditorAction& action) {
             ApplyMotion(*action.motion_spec_);
             return;
         }
-        if (action.motion_ && action.count_) {
-            window_.ApplyMotion(buffer_,*(action.motion_), action.count_->count);
-            return;
-        }
-        
     }
         
     case ActionKind::InsertBefore:{
@@ -178,53 +173,7 @@ void Editor::Execute(const EditorAction& action) {
         }
         return;
     }
-    case ActionKind::JumpToLineStart:
-    case ActionKind::JumpToLineEnd:{
-        Position new_cursor = window_.GetCursor();
-        if(action.kind_ == ActionKind::JumpToLineStart) {
-            new_cursor.row_ = action.count_->count > 0 ? action.count_->count - 1:0;
-        }
-        else{
-            new_cursor.row_ = action.count_->count > 0 ? action.count_->count - 1 : buffer_.GetLineCount() - 1;
-        }
-        size_t col = buffer_.Find(new_cursor.row_, 0, false);
-        if(buffer_.GetLineAt(new_cursor.row_).empty()) {
-            col = 0;
-        } else if(col == buffer_.GetLineAt(new_cursor.row_).size()) {
-            col = buffer_.GetLineAt(new_cursor.row_).size() - 1;
-        }
-        window_.SetCursor(buffer_, Position{new_cursor.row_, col}, false);
-        return;
-    }
-    case ActionKind::JumpToColStart:{
-        Position cursor_ = window_.GetCursor();
-        window_.ApplyMotion(buffer_,Motion::Left,buffer_.GetLineAt(cursor_.row_).size());
-        window_.SetDesiredColumn(0);
-        return;
-    }
-        
-    case ActionKind::JumpToColEnd:{
-        
-        Position cursor_ = window_.GetCursor();
-        if(action.count_->count >= 2 && cursor_.row_ == buffer_.GetLineCount()-1){
-            window_.SetDesiredColumn(SIZE_MAX);
-            return;
-        }
-        if(action.count_->count > 0) window_.ApplyMotion(buffer_,Motion::Down, action.count_->count - 1);  
-        cursor_ = window_.GetCursor();
-        window_.ApplyMotion(buffer_,Motion::Right,buffer_.GetLineAt(cursor_.row_).size());
-        window_.SetDesiredColumn(SIZE_MAX);
-        return;
-    }
-    case ActionKind::JumpToRealStart:{
-        Position cursor_ = window_.GetCursor();
-        size_t realstart = buffer_.Find(cursor_.row_,0,false);
-        if(realstart == buffer_.GetLineAt(cursor_.row_).size() &&
-           !buffer_.GetLineAt(cursor_.row_).empty()) {
-            realstart--;
-        }
-        window_.SetCursor(buffer_,Position{cursor_.row_,realstart},false);
-    }
+    
     case ActionKind::Operate:{
         if(action.operator_motion_){
             ExecuteOperator(*action.operator_motion_);
@@ -237,13 +186,7 @@ void Editor::Execute(const EditorAction& action) {
 }
 void Editor::MultipleExecute(size_t count){
     //用于反复执行动作
-    if (recorded_action.empty()) {
-        isReplaying = true;
-        Replay_Count = 1;
-        isRecording = false;
-        recorded_action.clear();
-        return;
-    }
+    
     isReplaying = true;
     if(InsertMode == ActionKind::OpenNext||InsertMode == ActionKind::OpenPrev){
         for(size_t i = 1; i < count; i++){
@@ -256,6 +199,14 @@ void Editor::MultipleExecute(size_t count){
             for(auto k : recorded_action) HandleInsert(k);
         }
     }
+    if (recorded_action.empty()) {
+        isReplaying = false;
+        Replay_Count = 1;
+        isRecording = false;
+        recorded_action.clear();
+        return;
+    }
+
     isReplaying = false;
     window_.EnsureCursorVisible(buffer_);
     Replay_Count = 1;
@@ -684,7 +635,6 @@ void Editor::ExecuteOperator(const OperatorMotion& operation){
         // yy / Y 即使只复制当前行，也应保留原光标
         range.forward_ = true;
     }
-
     // 处理成功但范围为空的情况。
     if (range.empty_) {
         if (operation.operator_ == OperatorKind::Change) {
@@ -693,8 +643,7 @@ void Editor::ExecuteOperator(const OperatorMotion& operation){
         }
         return;
     }
-
-    //处理 d 自动转换为 linewise。
+    //首末位置前后均为空 处理 d 自动转换为 linewise
     if (operation.operator_ == OperatorKind::Delete && range.type_ != RangeType::Linewise && range.start_.row_ != range.end_.row_) {
 
         const std::string& first_line = buffer_.GetLineAt(range.start_.row_);
@@ -721,42 +670,225 @@ void Editor::ExecuteOperator(const OperatorMotion& operation){
             range.end_.column_ = 0;
         }
     }
-
     // 执行 operator
     switch (operation.operator_) {
-    case OperatorKind::Delete:
-        ExecuteDelete(range);
-        return;
+        case OperatorKind::Delete:
+            ExecuteDelete(range);
+            return;
 
-    case OperatorKind::Change:
-        ExecuteChange(range);
-        return;
+        case OperatorKind::Change:
+            ExecuteChange(range);
+            return;
 
-    case OperatorKind::Yank:
-        ExecuteYank(range);
-        return;
+        case OperatorKind::Yank:
+            ExecuteYank(range);
+            return;
 
-    case OperatorKind::ShiftLeft:
-        ExecuteShift(range, false);
-        return;
+        case OperatorKind::ShiftLeft:
+            ExecuteShift(range, false);
+            return;
 
-    case OperatorKind::ShiftRight:
-        ExecuteShift(range, true);
-        return;
+        case OperatorKind::ShiftRight:
+            ExecuteShift(range, true);
+            return;
     }
 };
 
 void Editor::ExecuteDelete(const TextRange& range){
+    // characterwise exclusive 的空范围不产生任何效果，
+    if (range.empty_) {
+        return;
+    }
+    // 必须在删除前保存文本
+    unnamed_register_ = buffer_.GetText(range);
+    unnamed_register_type_ = range.type_ == RangeType::Linewise ? RegisterType::Linewise : RegisterType::Characterwise;
 
+    buffer_.EraseRange(range);
+
+    if (range.type_ == RangeType::Linewise) {
+        // 删除后，原范围下方的内容会移动到 start.row_
+        // 如果删到了文件末尾，则取新的最后一行
+        const std::size_t row = std::min(range.start_.row_, buffer_.GetLineCount() - 1);
+
+        const std::string& line = buffer_.GetLineAt(row);
+        std::size_t column = 0;
+        // 删除后的 linewise 光标取第一个非空白字符
+        while (column < line.size() &&(line[column] == ' ' ||line[column] == '\t')) {
+            ++column;
+        }
+        // 停在最后一个字符。
+        if (!line.empty() && column == line.size()) {
+            column = line.size() - 1;
+        }
+        window_.SetCursor(buffer_, Position{row, column},false);
+        return;
+    }
+
+    // characterwise 删除后回到范围起点
+    window_.SetCursor(buffer_, range.start_, false);
 };
 void Editor::ExecuteChange(const TextRange& range){
+    if (range.empty_) {
+        // 空的 characterwise exclusive range
+        // 不删除、不覆盖寄存器，直接原地进入 Insert
+        const Position cursor = window_.GetCursor();
 
+        InsertMode = ActionKind::InsertBefore;
+        EnterInsert(cursor, 1);
+        return;
+    }
+
+    // 必须在删除前保存文本
+    unnamed_register_ = buffer_.GetText(range);
+    unnamed_register_type_ =
+        range.type_ == RangeType::Linewise ? RegisterType::Linewise : RegisterType::Characterwise;
+
+    if (range.type_ == RangeType::Linewise) {
+        // 删除完整行，并在原范围位置保留一条空行
+        buffer_.ReplaceLineRange(range.start_.row_, range.end_.row_, {""});
+
+        const Position cursor{range.start_.row_, 0};
+
+        window_.SetCursor(buffer_, cursor, true);
+
+        InsertMode = ActionKind::InsertBefore;
+        EnterInsert(cursor, 1);
+        return;
+    }
+
+    // characterwise change
+    // 删除范围后，在范围起点进入 Insert
+    buffer_.EraseRange(range);
+
+    const Position cursor = range.start_;
+
+    window_.SetCursor(buffer_, cursor, true);
+
+    InsertMode = ActionKind::InsertBefore;
+    EnterInsert(cursor, 1);
 };
 void Editor::ExecuteYank(const TextRange& range){
+    if (range.empty_) {
+        return;
+    }
+    unnamed_register_ = buffer_.GetText(range);
+    unnamed_register_type_ =
+        range.type_ == RangeType::Linewise ? RegisterType::Linewise : RegisterType::Characterwise;
 
+    if (range.type_ != RangeType::Linewise) {
+        // characterwise yank 后回到范围在文本顺序中的起点
+        window_.SetCursor(buffer_, range.start_, false);
+        return;
+    }
+    if (range.forward_) {
+        // 向后 yank：保留原光标位置
+        return;
+    }
+    // 向前 yank：回到 motion 的目标位置
+    // range.target_ 保存的是排序前的 motion 目标 
+    window_.SetCursor(buffer_, range.target_, false);
 };
 void Editor::ExecuteShift(const TextRange& range, bool right){
+     // 空的 characterwise exclusive range 不缩进
+    if (range.empty_) {
+        return;
+    }
+    size_t first = range.start_.row_;
+    size_t last = range.end_.row_;
 
+    if (first != last && range.type_ == RangeType::CharacterwiseExclusive && range.end_.column_ == 0) {
+        // exclusive range 的终点在后续行第 0 列时 终点行不属于实际受影响的行
+        --last;
+    }
+    if (last < first) {
+        return;
+    }
+    std::vector<std::string> replacement;
+
+    for (size_t row = first; row <= last; ++row) {
+        const std::string& line = buffer_.GetLineAt(row);
+        // 空行保持为空
+        if (line.empty()) {
+            replacement.push_back("");
+            continue;
+        }
+        // 统计前导空格和 Tab 的显示宽度。
+        size_t byte_count = 0;
+        size_t screen_width = 0;
+
+        while (byte_count < line.size() && (line[byte_count] == ' ' || line[byte_count] == '\t')) {
+            screen_width = NextScreenColumn(screen_width, line[byte_count]);
+            ++byte_count;
+        }
+
+        const std::size_t new_width = right ? screen_width + tabStop : (screen_width > tabStop ? screen_width - tabStop : 0);
+
+        replacement.emplace_back(new_width, ' ');
+
+        replacement.back() += line.substr(byte_count);
+    }
+
+    buffer_.ReplaceLineRange(first, last, replacement);
+    // Shift 完成后，光标到第一条受影响行
+    const std::string& first_line = buffer_.GetLineAt(first);
+    size_t cursor_column = 0;
+
+    while (cursor_column < first_line.size() && first_line[cursor_column] == ' ') {
+        ++cursor_column;
+    }
+    // 全部是空格时，停在最后一个字符
+    if (!first_line.empty() && cursor_column == first_line.size()) {
+        cursor_column = first_line.size() - 1;
+    }
+    window_.SetCursor(buffer_, Position{first, cursor_column}, false);
+};
+
+TextRange Editor::BuildRange(Position origin, const MotionResult& result) const{
+    TextRange range;
+    range.target_ = result.target_;
+    range.type_ = result.range_type_;
+    //比较位置前后
+    const auto position_less = [](Position lhs, Position rhs) {
+        if (lhs.row_ != rhs.row_) {
+            return lhs.row_ < rhs.row_;
+        }
+        return lhs.column_ < rhs.column_;
+    };
+    // true 表示 motion 目标在 origin 之后或与 origin 重合
+    range.forward_ = !position_less(result.target_, origin);
+
+    if (result.range_type_ == RangeType::Linewise) {
+        // Linewise 范围按完整行表示
+        range.start_.row_ = std::min(origin.row_, result.target_.row_);
+        range.start_.column_ = 0;
+
+        range.end_.row_ = std::max(origin.row_, result.target_.row_);
+        range.end_.column_ = 0;
+
+        range.empty_ = false;
+        return range;
+    }
+    // Characterwise 范围先按文本顺序排列端点。
+    if (position_less(result.target_, origin)) {
+        range.start_ = result.target_;
+        range.end_ = origin;
+    } else {
+        range.start_ = origin;
+        range.end_ = result.target_;
+    }
+    if (result.range_type_ == RangeType::CharacterwiseExclusive) {
+        // Exclusive 的实际区间是 [start_, end_)
+        range.empty_ =
+            range.start_.row_ == range.end_.row_ &&
+            range.start_.column_ == range.end_.column_;
+        return range;
+    }
+    // Inclusive 包含两端字符
+    // 范围完全落在空行位置时为空
+    range.empty_ =
+        range.start_.row_ == range.end_.row_ &&
+        buffer_.GetLineAt(range.start_.row_).empty();
+    return range;
 };
 
 } // namespace sjtu
