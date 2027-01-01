@@ -705,7 +705,9 @@ MotionResult Editor::ResolveWordMotion(Position origin, const MotionSpec& motion
 
     return result;
 }
+MotionResult Editor::ResolvePercentMotion(Position origin, const MotionSpec& motion) const{
 
+};
 void Editor::ExecuteOperator(const OperatorMotion& operation){
      // 保存操作前的位置。这里复制 Position，不保存引用。
     const Position origin = window_.GetCursor();
