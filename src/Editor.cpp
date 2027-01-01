@@ -706,7 +706,11 @@ MotionResult Editor::ResolveWordMotion(Position origin, const MotionSpec& motion
     return result;
 }
 MotionResult Editor::ResolvePercentMotion(Position origin, const MotionSpec& motion) const{
-
+    MotionResult result;
+    result.success_ = false;
+    result.target_ = origin;
+    result.curswant_policy_ = CurswantPolicy::Keep;
+    return result;
 };
 void Editor::ExecuteOperator(const OperatorMotion& operation){
      // 保存操作前的位置。这里复制 Position，不保存引用。
