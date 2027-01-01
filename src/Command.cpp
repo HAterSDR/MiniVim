@@ -171,6 +171,28 @@ EditorAction NormalModeParser::FeedNormal(KeyEvent key){
         case 'Y':{
             return MakeDirectOperator(OperatorKind::Yank,MotionKind::CurrentLine);
         }
+        case 'w':{
+            return MakeNormalMotion(MotionKind::WordForward);
+        }
+        case 'b':{
+            return MakeNormalMotion(MotionKind::WordBackward);
+        }
+        case 'e':{
+            return MakeNormalMotion(MotionKind::WordEnd);
+        }
+        case '%':{
+            return MakeNormalMotion(MotionKind::MatchPair);
+        }
+        case 'p': {
+            auto action = GenerateCommand(ActionKind::PutAfter,prefix_count_);
+            ResetState();
+            return action;
+        }
+        case 'P': {
+            auto action = GenerateCommand(ActionKind::PutBefore, prefix_count_);
+            ResetState();
+            return action;
+        }
         default:{
             ResetState();
             return{};

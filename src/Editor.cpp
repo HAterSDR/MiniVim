@@ -173,7 +173,16 @@ void Editor::Execute(const EditorAction& action) {
         }
         return;
     }
-    
+    case ActionKind::PutAfter:{
+        size_t count = action.count_ ? action.count_->count : 1;
+        ExecutePut(false, count);
+        return;
+    }
+    case ActionKind::PutBefore:{
+        size_t count = action.count_ ? action.count_->count : 1;
+        ExecutePut(true, count);
+        return;
+    }
     case ActionKind::Operate:{
         if(action.operator_motion_){
             ExecuteOperator(*action.operator_motion_);
@@ -186,12 +195,23 @@ void Editor::Execute(const EditorAction& action) {
 }
 void Editor::MultipleExecute(size_t count){
     //用于反复执行动作
-    
     isReplaying = true;
-    if(InsertMode == ActionKind::OpenNext||InsertMode == ActionKind::OpenPrev){
-        for(size_t i = 1; i < count; i++){
-            Execute(EditorAction{InsertMode, std::nullopt, Count{1}});
-            for(auto k : recorded_action) HandleInsert(k);
+
+    if (InsertMode == ActionKind::OpenNext || InsertMode == ActionKind::OpenPrev) {
+        for (size_t i = 1; i < count; i++) {
+            if (InsertMode == ActionKind::OpenPrev) {
+                // O 的后续重复：在当前插入结果的下方开行
+                Position p = window_.GetCursor();
+                buffer_.SplitLine(p.row_, buffer_.GetLineAt(p.row_).size());
+                window_.SetCursor(buffer_, Position{p.row_ + 1, 0}, true, false);
+            } else {
+                // o 的回放继续使用原来的逻辑
+                Execute(EditorAction{InsertMode, std::nullopt, Count{1}});
+            }
+            // 新行准备好后，再回放输入内容
+            for (auto k : recorded_action) {
+                HandleInsert(k);
+            }
         }
     }
     else {
@@ -268,7 +288,6 @@ void Editor::EnterInsert(Position position,size_t count) {
     mode_ = Mode::Insert;
     message_ = "";
     window_.SetCursor(buffer_, position,true, !isReplaying);
-    if(count > 1) Replay_Count = count;
 }
 
 void Editor::LeaveInsert() {
@@ -560,7 +579,11 @@ MotionResult Editor::ResolveMotion(Position origin,const MotionSpec& motion,cons
         case MotionKind::WordForward:
         case MotionKind::WordBackward:
         case MotionKind::WordEnd:
+            return ResolveWordMotion(origin, motion, context);
+        
         case MotionKind::MatchPair:
+            return ResolvePercentMotion(origin, motion);
+    
         case MotionKind::SearchForward:
         case MotionKind::SearchBackward:
         case MotionKind::NextMatch:
@@ -574,6 +597,113 @@ MotionResult Editor::ResolveMotion(Position origin,const MotionSpec& motion,cons
         result.curswant_policy_ = CurswantPolicy::Keep;
         return result;
 
+}
+MotionResult Editor::ResolveWordMotion(Position origin, const MotionSpec& motion, const MotionContext& context) const {
+    const auto less = [](Position a, Position b) {
+        if (a.row_ != b.row_) {
+            return a.row_ < b.row_;
+        }
+        return a.column_ < b.column_;
+    };
+    //将大小写关注的字符类型分类
+    const auto word_class = [](char ch) {
+        if (ch == ' ' || ch == '\t') {
+            return 0;
+        }
+        if ((ch >= 'a' && ch <= 'z') ||
+            (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') ||
+            ch == '_') {
+            return 1;
+        }
+        return 2;
+    };
+
+    MotionKind kind = motion.kind_;
+    const auto& first = buffer_.GetLineAt(origin.row_);
+
+    // 非空白位置上的 cw 按 ce 处理
+    if (context.for_operator_ && context.operator_ == OperatorKind::Change &&kind == MotionKind::WordForward && origin.column_ < first.size() &&word_class(first[origin.column_]) != 0) {
+        kind = MotionKind::WordEnd;
+    }
+    // w/b 收集 word 起点；e 收集 word 终点
+    std::vector<Position> points;
+    for (size_t row = 0; row < buffer_.GetLineCount(); ++row) {
+        const auto& line = buffer_.GetLineAt(row);
+        // w/b 把真正空行当作一个 word；e 跳过空行
+        if (line.empty() && kind != MotionKind::WordEnd) {
+            points.push_back(Position{row, 0});
+        }
+        for (size_t col = 0; col < line.size(); ++col) {
+            const int class_ = word_class(line[col]);
+            if (class_ == 0) {
+                continue;
+            }
+            bool boundary;
+            if(kind == MotionKind::WordEnd){
+                boundary = (col + 1 == line.size() || word_class(line[col + 1]) != class_);
+            }
+            else {
+                boundary = (col == 0 || word_class(line[col - 1]) != class_);
+            }
+            if (boundary) {
+                points.push_back(Position{row, col});
+            }
+        }
+    }
+    const size_t count = std::max<size_t>(1, motion.count_);
+    const size_t last_row = buffer_.GetLineCount() - 1;
+    const auto& last = buffer_.GetLineAt(last_row);
+    //结束位置
+    const Position eof{last_row, last.empty() ? 0 : last.size() - 1};
+
+    MotionResult result;
+    result.success_ = true;
+    result.curswant_policy_ = CurswantPolicy::Actual;
+    result.range_type_ =
+        kind == MotionKind::WordEnd ? RangeType::CharacterwiseInclusive : RangeType::CharacterwiseExclusive;
+
+    if (kind == MotionKind::WordBackward) {
+        // b 的第一个目标必须严格位于 origin 前面
+        const size_t index = std::lower_bound(points.begin(),points.end(),origin, less) - points.begin();
+
+        result.target_ = count > index ? Position{0, 0} : points[index - count];
+
+        return result;
+    }
+
+    // w/e 的第一个目标必须严格位于 origin 后面
+    const size_t begin = std::upper_bound(points.begin(), points.end(),origin, less) - points.begin();
+
+    const auto forward = [&](size_t steps) -> Position {
+        if (steps == 0) {
+            return origin;
+        }
+        if (steps > points.size() - begin) {
+            return eof;
+        }
+        return points[begin + steps - 1];
+    };
+
+    result.target_ = forward(count);
+    //特判， d y等的跨行判断
+    if (context.for_operator_ && kind == MotionKind::WordForward) {
+        const Position before = forward(count - 1);
+        const auto& line = buffer_.GetLineAt(before.row_);
+
+        const bool final_word_crosses_line = !line.empty() && 
+                    before.column_ < line.size() && 
+                    word_class(line[before.column_]) != 0 &&
+                    (result.target_.row_ > before.row_ || count > points.size() - begin);
+
+        if (final_word_crosses_line || count > points.size() - begin) {
+            // operator-w 的最后一步停在行尾插入位置
+            // exclusive 范围会包含最后字符而不包含换行
+            result.target_ = final_word_crosses_line ? Position{before.row_, line.size()} : Position{last_row, last.size()};
+        }
+    }
+
+    return result;
 }
 
 void Editor::ExecuteOperator(const OperatorMotion& operation){
@@ -842,6 +972,92 @@ void Editor::ExecuteShift(const TextRange& range, bool right){
     }
     window_.SetCursor(buffer_, Position{first, cursor_column}, false);
 };
+void Editor::ExecutePut(bool before, size_t count){
+    if (unnamed_register_.empty() || count == 0) {
+        return;
+    }
+
+    std::string text;
+
+    for (size_t i = 0; i < count; ++i) {
+        text += unnamed_register_;
+    }
+
+    const Position origin = window_.GetCursor();
+    const std::string line = buffer_.GetLineAt(origin.row_);
+
+    std::vector<std::string> rows;
+    size_t start = 0;
+
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') {
+            rows.push_back(text.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+
+    if (unnamed_register_type_ == RegisterType::Linewise) {
+        // linewise 寄存器末尾的 '\n' 是行结束标记 
+        if (start < text.size()) {
+            rows.push_back(text.substr(start));
+        }
+
+        if (rows.empty()) {
+            return;
+        }
+
+        const std::string first_inserted = rows.front();
+        size_t cursor_row = origin.row_;
+
+        if (before) {
+            // 新行在当前行之前
+            rows.push_back(line);
+        } else {
+            // 新行在当前行之后
+            rows.insert(rows.begin(), line);
+            ++cursor_row;
+        }
+
+        buffer_.ReplaceLineRange(origin.row_, origin.row_, rows);
+
+        size_t cursor_column = 0;
+
+        while (cursor_column < first_inserted.size() &&
+               (first_inserted[cursor_column] == ' ' ||
+                first_inserted[cursor_column] == '\t')) {
+            ++cursor_column;
+        }
+
+        if (!first_inserted.empty() &&
+            cursor_column == first_inserted.size()) {
+            --cursor_column;
+        }
+
+        window_.SetCursor(buffer_, Position{cursor_row, cursor_column}, false);
+        return;
+    }
+
+    // characterwise：保留最后一个 '\n' 后的片段
+    rows.push_back(text.substr(start));
+
+    const size_t column = line.empty() ? 0 : origin.column_ + (before ? 0 : 1);
+
+    Position cursor;
+    cursor.row_ = origin.row_ + rows.size() - 1;
+
+    cursor.column_ = rows.back().empty() ? 0 : rows.back().size() - 1;
+
+    if (rows.size() == 1) {
+        cursor.column_ += column;
+    }
+
+    rows.front().insert(0, line.substr(0, column));
+    rows.back() += line.substr(column);
+
+    buffer_.ReplaceLineRange(origin.row_, origin.row_, rows);
+
+    window_.SetCursor(buffer_, cursor, false);
+}
 
 TextRange Editor::BuildRange(Position origin, const MotionResult& result) const{
     TextRange range;

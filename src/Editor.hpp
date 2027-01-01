@@ -53,6 +53,9 @@ private:
     bool SaveBuffer(const std::filesystem::path& path = {});
 
     MotionResult ResolveMotion(Position origin, const MotionSpec& motion,const MotionContext& context) const;
+    MotionResult ResolveWordMotion(Position origin,const MotionSpec& motion,const MotionContext& context) const;
+    MotionResult ResolvePercentMotion(Position origin, const MotionSpec& motion) const;
+
     TextRange BuildRange(Position origin, const MotionResult& result) const;
     void ApplyMotion(const MotionSpec& motion);
     void ExecuteOperator(const OperatorMotion& operator_motion);
@@ -60,14 +63,15 @@ private:
     void ExecuteChange(const TextRange& range);
     void ExecuteYank(const TextRange& range);
     void ExecuteShift(const TextRange& range, bool right);
-
+    void ExecutePut(bool before, size_t count);
+    
     Buffer buffer_; //文件的实际内容
     Terminal terminal_; //读取按键,向终端输出,管理终端设置
     Window window_; //光标和当前可见区域
     Renderer renderer_; //根据内容和状态生成要输出的画面
     NormalModeParser normal_parser_; //把Normal模式的按键转换成EditorAction
     std::string unnamed_register_;//register
-    RegisterType unnamed_register_type_;//register 类型
+    RegisterType unnamed_register_type_{RegisterType::Characterwise};//register 类型
 
     Mode mode_{Mode::Normal}; //当前编辑模式
     std::string command_; //命令行模式下已经输入的内容,不含开头的冒号

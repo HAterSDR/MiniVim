@@ -43,6 +43,8 @@ enum class ActionKind {
     JumpToRealStart,
 
     Operate,
+    PutAfter,   
+    PutBefore,  
     //在Advanced部分中你很可能需要添加别的ActionKind
 };
 
