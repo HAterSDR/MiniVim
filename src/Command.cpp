@@ -209,9 +209,22 @@ EditorAction NormalModeParser::FeedNormal(KeyEvent key){
     }
 }
 EditorAction NormalModeParser::FeedPendingG(KeyEvent key){
-    if (key.code_ == KeyCode::Character && key.value_ == 'g') {
-        return MakeNormalMotion(MotionKind::FirstLine);
+    if (key.code_ == KeyCode::Character) {
+        switch (key.value_) {
+            case 'g':
+                return MakeNormalMotion(MotionKind::FirstLine);
+
+            case 'e':
+                return MakeNormalMotion(MotionKind::WordEndBackward);
+
+            case 'E':
+                return MakeNormalMotion(MotionKind::BigWordEndBackward);
+
+            default:
+                break;
+        }
     }
+
     ResetState();
     return {};
 }
@@ -293,20 +306,8 @@ EditorAction NormalModeParser::FeedPendingOperator(KeyEvent key) {
     }
 }
 EditorAction NormalModeParser::FeedPendingOperatorG(KeyEvent key){
-    if (key.code_ == KeyCode::Character) {
-        switch (key.value_) {
-        case 'g':
-            return MakeNormalMotion(MotionKind::FirstLine);
-
-        case 'e':
-            return MakeNormalMotion(MotionKind::WordEndBackward);
-
-        case 'E':
-            return MakeNormalMotion(MotionKind::BigWordEndBackward);
-
-        default:
-            break;
-        }
+     if (key.code_ == KeyCode::Character && key.value_ == 'g') {
+        return FinishOperator(MotionKind::FirstLine, false);
     }
 
     ResetState();
