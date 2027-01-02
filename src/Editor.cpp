@@ -243,12 +243,17 @@ void Editor::HandleInsert(KeyEvent key) {
     //修改内容后记得同步Window中的光标,插入模式允许光标位于line.size()
     Position cursor_ = window_.GetCursor();
     if(key.code_ == KeyCode::Escape) {
-        if(isRecording) MultipleExecute(Replay_Count);
+        if(isRecording && !isReplaying) MultipleExecute(Replay_Count);
         LeaveInsert();
         return;
     }
-    if(isRecording && !isReplaying) recorded_action.push_back(key);
+    const auto record = [&] {
+        if (isRecording && !isReplaying) {
+            recorded_action.push_back(key);
+        }
+    };
     if(key.code_ == KeyCode::Enter){
+        record();
         buffer_.SplitLine(cursor_.row_, cursor_.column_);
         Position newcursor_{cursor_.row_ + 1, 0uLL};
         window_.SetCursor(buffer_, newcursor_, true, !isReplaying);
@@ -256,6 +261,7 @@ void Editor::HandleInsert(KeyEvent key) {
     }
     if(key.code_ == KeyCode::Delete){
         if(cursor_.column_ < buffer_.GetLineAt(cursor_.row_).size()) {
+            record();
             buffer_.EraseCharacter(cursor_.row_, cursor_.column_);
             window_.SetCursor(buffer_, cursor_, true, !isReplaying);
         }
@@ -265,18 +271,21 @@ void Editor::HandleInsert(KeyEvent key) {
         if(cursor_.column_ == 0){
             if(cursor_.row_ == 0) return;
             else{
+                record();   
                 Position newcurosr_{cursor_.row_ - 1, buffer_.GetLineAt(cursor_.row_ - 1).size()};
                 window_.SetCursor(buffer_, newcurosr_,true,!isReplaying);
                 buffer_.JoinLine(cursor_.row_-1);
                 return;
             }
         }
+        record();
         buffer_.EraseCharacter(cursor_.row_, cursor_.column_ - 1);
         Position newcurosr_{cursor_.row_, cursor_.column_ - 1};
         window_.SetCursor(buffer_, newcurosr_, true, !isReplaying);
         return;
     }
     if(IsPrintable(key.value_)||key.value_ == '\t'){
+        record();
         Position newcursor_{cursor_.row_, cursor_.column_ + 1};
         buffer_.InsertCharacter(cursor_.row_, cursor_.column_ , key.value_);
         window_.SetCursor(buffer_, newcursor_, true, !isReplaying);
@@ -287,6 +296,11 @@ void Editor::EnterInsert(Position position,size_t count) {
     //若有count则记录count
     mode_ = Mode::Insert;
     message_ = "";
+    if (!isReplaying) {
+        Replay_Count = std::max<size_t>(1, count);
+        isRecording = Replay_Count > 1;
+        recorded_action.clear();
+    }
     window_.SetCursor(buffer_, position,true, !isReplaying);
 }
 
@@ -294,9 +308,10 @@ void Editor::LeaveInsert() {
     //从插入位置回到Normal模式的字符位置:不在行首时先左移一列,再限制光标范围
     mode_ = Mode::Normal;
     Position cursor_ = window_.GetCursor();
-    if(cursor_.column_ == 0) return;
-    Position newposition_{cursor_.row_,cursor_.column_ - 1};
-    window_.SetCursor(buffer_, newposition_,false);
+    if (cursor_.column_ > 0) {
+        --cursor_.column_;
+    }
+    window_.SetCursor(buffer_, cursor_, false);
     return;
 }
 
@@ -579,6 +594,11 @@ MotionResult Editor::ResolveMotion(Position origin,const MotionSpec& motion,cons
         case MotionKind::WordForward:
         case MotionKind::WordBackward:
         case MotionKind::WordEnd:
+        case MotionKind::WordEndBackward:
+        case MotionKind::BigWordForward:
+        case MotionKind::BigWordBackward:
+        case MotionKind::BigWordEnd:
+        case MotionKind::BigWordEndBackward:
             return ResolveWordMotion(origin, motion, context);
         
         case MotionKind::MatchPair:
@@ -605,10 +625,20 @@ MotionResult Editor::ResolveWordMotion(Position origin, const MotionSpec& motion
         }
         return a.column_ < b.column_;
     };
-    //将大小写关注的字符类型分类
-    const auto word_class = [](char ch) {
+
+    const bool big_word =
+        motion.kind_ == MotionKind::BigWordForward ||
+        motion.kind_ == MotionKind::BigWordBackward ||
+        motion.kind_ == MotionKind::BigWordEnd ||
+        motion.kind_ == MotionKind::BigWordEndBackward;
+
+    const auto word_class = [big_word](char ch) {
         if (ch == ' ' || ch == '\t') {
             return 0;
+        }
+
+        if (big_word) {
+            return 1;
         }
         if ((ch >= 'a' && ch <= 'z') ||
             (ch >= 'A' && ch <= 'Z') ||
@@ -618,88 +648,120 @@ MotionResult Editor::ResolveWordMotion(Position origin, const MotionSpec& motion
         }
         return 2;
     };
+    const bool backward =
+        motion.kind_ == MotionKind::WordBackward ||
+        motion.kind_ == MotionKind::WordEndBackward ||
+        motion.kind_ == MotionKind::BigWordBackward ||
+        motion.kind_ == MotionKind::BigWordEndBackward;
 
-    MotionKind kind = motion.kind_;
-    const auto& first = buffer_.GetLineAt(origin.row_);
+    bool at_end =
+        motion.kind_ == MotionKind::WordEnd ||
+        motion.kind_ == MotionKind::WordEndBackward ||
+        motion.kind_ == MotionKind::BigWordEnd ||
+        motion.kind_ == MotionKind::BigWordEndBackward;
 
-    // 非空白位置上的 cw 按 ce 处理
-    if (context.for_operator_ && context.operator_ == OperatorKind::Change &&kind == MotionKind::WordForward && origin.column_ < first.size() &&word_class(first[origin.column_]) != 0) {
-        kind = MotionKind::WordEnd;
+    const bool forward_start = !backward && !at_end;
+
+    const auto& first_line =
+        buffer_.GetLineAt(origin.row_);
+
+    // 非空白位置上的 cw/cW 按 ce/cE 处理
+    if (context.for_operator_ &&
+        context.operator_ == OperatorKind::Change &&
+        forward_start &&
+        origin.column_ < first_line.size() &&
+        word_class(first_line[origin.column_]) != 0) {
+        at_end = true;
     }
-    // w/b 收集 word 起点；e 收集 word 终点
+
+    // 收集当前 motion 所需要的 word/WORD 边界
     std::vector<Position> points;
-    for (size_t row = 0; row < buffer_.GetLineCount(); ++row) {
+
+    for (size_t row = 0;
+         row < buffer_.GetLineCount();
+         ++row) {
         const auto& line = buffer_.GetLineAt(row);
-        // w/b 把真正空行当作一个 word；e 跳过空行
-        if (line.empty() && kind != MotionKind::WordEnd) {
+
+        // w/b/ge/W/B/gE 把空行视作一个 word
+        // e/E 跳过空行
+        if (line.empty() && (!at_end || backward)) {
             points.push_back(Position{row, 0});
         }
+
         for (size_t col = 0; col < line.size(); ++col) {
             const int class_ = word_class(line[col]);
+
             if (class_ == 0) {
                 continue;
             }
-            bool boundary;
-            if(kind == MotionKind::WordEnd){
-                boundary = (col + 1 == line.size() || word_class(line[col + 1]) != class_);
-            }
-            else {
-                boundary = (col == 0 || word_class(line[col - 1]) != class_);
-            }
+
+            const bool boundary = at_end
+                ? (col + 1 == line.size() || word_class(line[col + 1]) != class_) : (col == 0 || word_class(line[col - 1]) != class_);
+
             if (boundary) {
                 points.push_back(Position{row, col});
             }
         }
     }
+
     const size_t count = std::max<size_t>(1, motion.count_);
-    const size_t last_row = buffer_.GetLineCount() - 1;
-    const auto& last = buffer_.GetLineAt(last_row);
-    //结束位置
-    const Position eof{last_row, last.empty() ? 0 : last.size() - 1};
 
     MotionResult result;
     result.success_ = true;
     result.curswant_policy_ = CurswantPolicy::Actual;
-    result.range_type_ =
-        kind == MotionKind::WordEnd ? RangeType::CharacterwiseInclusive : RangeType::CharacterwiseExclusive;
 
-    if (kind == MotionKind::WordBackward) {
-        // b 的第一个目标必须严格位于 origin 前面
-        const size_t index = std::lower_bound(points.begin(),points.end(),origin, less) - points.begin();
+    result.range_type_ = at_end ? RangeType::CharacterwiseInclusive : RangeType::CharacterwiseExclusive;
+
+    if (backward) {
+        // b/B/ge/gE：目标必须严格位于 origin 前面
+        const size_t index = std::lower_bound(points.begin(), points.end(),origin, less) - points.begin();
 
         result.target_ = count > index ? Position{0, 0} : points[index - count];
 
         return result;
     }
 
-    // w/e 的第一个目标必须严格位于 origin 后面
+    const size_t last_row = buffer_.GetLineCount() - 1;
+
+    const auto& last_line = buffer_.GetLineAt(last_row);
+
+    const Position eof{last_row, last_line.empty() ? 0 : last_line.size() - 1};
+
+    // w/W/e/E：目标必须严格位于 origin 后面。
     const size_t begin = std::upper_bound(points.begin(), points.end(),origin, less) - points.begin();
+
+    const size_t available = points.size() - begin;
 
     const auto forward = [&](size_t steps) -> Position {
         if (steps == 0) {
             return origin;
         }
-        if (steps > points.size() - begin) {
+
+        if (steps > available) {
             return eof;
         }
+
         return points[begin + steps - 1];
     };
 
     result.target_ = forward(count);
-    //特判， d y等的跨行判断
-    if (context.for_operator_ && kind == MotionKind::WordForward) {
+
+    if (context.for_operator_ && !at_end) {
         const Position before = forward(count - 1);
-        const auto& line = buffer_.GetLineAt(before.row_);
+        const auto& line =
+            buffer_.GetLineAt(before.row_);
 
-        const bool final_word_crosses_line = !line.empty() && 
-                    before.column_ < line.size() && 
-                    word_class(line[before.column_]) != 0 &&
-                    (result.target_.row_ > before.row_ || count > points.size() - begin);
+        const bool crosses_line =
+            !line.empty() &&
+            before.column_ < line.size() &&
+            word_class(line[before.column_]) != 0 &&
+            (result.target_.row_ > before.row_ ||
+             count > available);
 
-        if (final_word_crosses_line || count > points.size() - begin) {
-            // operator-w 的最后一步停在行尾插入位置
-            // exclusive 范围会包含最后字符而不包含换行
-            result.target_ = final_word_crosses_line ? Position{before.row_, line.size()} : Position{last_row, last.size()};
+        if (crosses_line || count > available) {
+            // 使用行尾插入位置作为 exclusive 终点
+            // 包含最后字符，但不包含换行
+            result.target_ = crosses_line ? Position{before.row_, line.size()} : Position{last_row, last_line.size()};
         }
     }
 

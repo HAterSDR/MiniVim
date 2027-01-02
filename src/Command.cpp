@@ -183,6 +183,15 @@ EditorAction NormalModeParser::FeedNormal(KeyEvent key){
         case '%':{
             return MakeNormalMotion(MotionKind::MatchPair);
         }
+        case 'W':{
+            return MakeNormalMotion(MotionKind::BigWordForward);
+        }
+        case 'B':{
+            return MakeNormalMotion(MotionKind::BigWordBackward);
+        }
+        case 'E':{
+            return MakeNormalMotion(MotionKind::BigWordEnd);
+        }
         case 'p': {
             auto action = GenerateCommand(ActionKind::PutAfter,prefix_count_);
             ResetState();
@@ -284,9 +293,22 @@ EditorAction NormalModeParser::FeedPendingOperator(KeyEvent key) {
     }
 }
 EditorAction NormalModeParser::FeedPendingOperatorG(KeyEvent key){
-    if (key.code_ == KeyCode::Character && key.value_ == 'g') {
-        return FinishOperator(MotionKind::FirstLine, false);
+    if (key.code_ == KeyCode::Character) {
+        switch (key.value_) {
+        case 'g':
+            return MakeNormalMotion(MotionKind::FirstLine);
+
+        case 'e':
+            return MakeNormalMotion(MotionKind::WordEndBackward);
+
+        case 'E':
+            return MakeNormalMotion(MotionKind::BigWordEndBackward);
+
+        default:
+            break;
+        }
     }
+
     ResetState();
     return {};
 

@@ -79,9 +79,15 @@ enum class MotionKind {
     FirstLine,      // gg
     LastLine,       // G
 
-    WordForward,    // w
-    WordBackward,   // b
-    WordEnd,        // e
+    WordForward,         // w
+    WordBackward,        // b
+    WordEnd,             // e
+    WordEndBackward,     //ge
+
+    BigWordForward,      // W
+    BigWordBackward,     // B
+    BigWordEnd,          // E
+    BigWordEndBackward,  // gE
 
     MatchPair,      // %
     SearchForward,  // /
